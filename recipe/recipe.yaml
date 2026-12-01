@@ -69,7 +69,7 @@ requirements:
         - coreutils
         - file
         - make
-        - pkg-config
+        - pkgconf
       else:
         - binutils
         - m2-bash
