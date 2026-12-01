@@ -1,5 +1,5 @@
 context:
-  version: "9.14.1"
+  version: "9.14.2"
 
 package:
   name: ghc-bootstrap
@@ -9,27 +9,27 @@ source:
   - if: osx and x86_64
     then:
       url: https://downloads.haskell.org/~ghc/${{ version }}/ghc-${{ version }}-x86_64-apple-darwin.tar.xz
-      sha256: 404b2ceacb2b2092a2f1d9e8f551a72d0bf34d897c0c7baf3e79ffec837a0b72
+      sha256: 5a2d2266ec725adb78491cbb6930d677b52640a0897b07534166835ad749f6e5
   - if: osx and arm64
     then:
       url: https://downloads.haskell.org/~ghc/${{ version }}/ghc-${{ version }}-aarch64-apple-darwin.tar.xz
-      sha256: 841591f152085be605616682779341847d24fd56bd6d22ca61bb37ee32b50681
+      sha256: 20bcfa20fe2888cd65e0f077813b6f3e0eb692137a71c5ff47785ceb9c050c0d
   - if: linux and x86_64
     then:
       url: https://downloads.haskell.org/~ghc/${{ version }}/ghc-${{ version }}-x86_64-deb9-linux.tar.xz
-      sha256: 4b3afbf7979349efc48ea26810ae747f14b1ea2af954122fc4df0a406a09c68e
+      sha256: e1f7e9145d95c7596a9dca14a1032747bc0934ae4560f8babd9acb9bfdefad18
   - if: linux and aarch64
     then:
       url: https://downloads.haskell.org/~ghc/${{ version }}/ghc-${{ version }}-aarch64-deb10-linux.tar.xz
-      sha256: 526c352cceddbf6c580e17ade7e782e3b21b4182d328b2d454c9f13ca7c08992
+      sha256: 9901be702a83a47a1306a4a4d21d203ce98a95cd0dcbf11b3a1a982d347d0a03
   - if: not unix
     then:
       url: https://downloads.haskell.org/~ghc/${{ version }}/ghc-${{ version }}-x86_64-unknown-mingw32.tar.xz
-      sha256: 4914e262a91a9cb65807ec33b3a2adc884894b1dcc33691d820bb9456f2794ba
+      sha256: abb4122ccb906891713bede30267d589c95bc68009686e712fa71d59cc0e49ed
       target_directory: bootstrap-ghc
 
 build:
-  number: 1
+  number: 0
   dynamic_linking:
     binary_relocation:
       - ghc-bootstrap/lib/${{ version }}/bin/*
