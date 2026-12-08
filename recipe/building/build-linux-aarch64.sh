@@ -88,8 +88,8 @@ perl -i -pe "s#(ld flags\", \")([^\"]*)\"#\1\2 -L"${settings_topdir}"/lib -rpath
 # Add sysroot
 perl -i -pe "s#(C compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_topdir}/aarch64-conda-linux-gnu/sysroot/usr/include\"#g" "${settings_file}"
 perl -i -pe "s#(C\+\+ compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_topdir}/aarch64-conda-linux-gnu/sysroot/usr/include\"#g" "${settings_file}"
-perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/lib64 -Wl,-L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/usr/lib64 -Wl,-L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/lib -Wl,-L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/usr/lib\"#g" "${settings_file}"
-perl -i -pe "s#(ld flags\", \")([^\"]*)\"#\1\2 -L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/lib64 -L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/usr/lib64 -L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/lib -L${settings_topdir}/aarch64-conda-linux-gnu/sysroot/usr/lib\"#g" "${settings_file}"
+# No sysroot lib dirs as -L in the link flags: ghc's in-process linker (Template
+# Haskell) would dlopen the 2.17 sysroot libs into a process on the host glibc.
 
 # # Add FLAGS
 # perl -i -pe "s#(C compiler flags\", \")([^\"]*)\"#\1\2 ${CFLAGS}\"#g" "${settings_file}"
