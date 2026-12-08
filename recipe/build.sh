@@ -31,15 +31,18 @@ update_settings() {
 
       compiling="-I${sysroot_rel}/usr/include"
 
-      clang_linking="-Wl,-L${sysroot_rel}/lib64 -Wl,-L${sysroot_rel}/usr/lib64"
-      clang_linking="${clang_linking} -Wl,-L${sysroot_rel}/lib -Wl,-L${sysroot_rel}/usr/lib"
-      clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../lib -Wl,-rpath,\\\$topdir/../../../../lib -Wl,-rpath-link,\\\$topdir/../../../../lib"
-      clang_linking="${clang_linking} -Wl,-L${private_rel} -Wl,-rpath,${private_rel} -Wl,-rpath-link,${private_rel}"
-      clang_linking="${clang_linking} -L${private_rel} -lghc_glibc_compat"
+      # No sysroot lib dirs as -L: ghc's in-process linker would dlopen the 2.17
+      # sysroot libs into a process running on the host glibc (TH failure). The
+      # conda gcc/ld find them through their built-in sysroot.
+      # User programs get the glibc shim as a STATIC archive by full path (no
+      # DT_NEEDED, no rpath into the private dir); --whole-archive because the
+      # settings flags come before the objects. rpath-link (link time only)
+      # lets ld resolve libghc_glibc_compat.so needed by ghc's own libHSbase.so.
+      clang_linking="-Wl,-L\\\$topdir/../../../../lib -Wl,-rpath,\\\$topdir/../../../../lib -Wl,-rpath-link,\\\$topdir/../../../../lib"
+      clang_linking="${clang_linking} -Wl,-rpath-link,${private_rel}"
+      clang_linking="${clang_linking} -Wl,--whole-archive,${private_rel}/libghc_glibc_compat.a,--no-whole-archive"
 
-      ld_linking="-L${sysroot_rel}/lib64 -L${sysroot_rel}/usr/lib64"
-      ld_linking="${ld_linking} -L${sysroot_rel}/lib -L${sysroot_rel}/usr/lib"
-      ld_linking="${ld_linking} -L\\\$topdir/../../../../lib -rpath \\\$topdir/../../../../lib -rpath-link \\\$topdir/../../../../lib"
+      ld_linking="-L\\\$topdir/../../../../lib -rpath \\\$topdir/../../../../lib -rpath-link \\\$topdir/../../../../lib"
 
       perl -i -pe "s#(C compiler flags\", \")#\1 ${compiling} #" "${settings_file}"
       perl -i -pe "s#(C\+\+ compiler flags\", \")#\1 ${compiling} #" "${settings_file}"
@@ -55,14 +58,10 @@ update_settings() {
     compiling="${compiling} -isystem=\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/usr/include -D_GNU_SOURCE"
 
     clang_linking="--sysroot=\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot"
-    clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/lib64"
-    clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/usr/lib64"
     clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../x86_64-conda-linux-gnu/lib"
     clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../lib"
 
     ld_linking="--sysroot=\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot"
-    ld_linking="${ld_linking} -L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/lib64"
-    ld_linking="${ld_linking} -L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/usr/lib64"
     ld_linking="${ld_linking} -L\\\$topdir/../../../../x86_64-conda-linux-gnu/lib"
     ld_linking="${ld_linking} -L\\\$topdir/../../../../lib"
 
@@ -154,8 +153,6 @@ fine_tune_linux_rpaths() {
 
         needed_libs=$(readelf -d "${binary}" | grep "NEEDED" | grep -o '\[.*\]' | tr -d '[]')
 
-        need_sysroot_lib64=0
-        need_sysroot_usr_lib64=0
         need_conda_lib=0
         need_prefix_lib=0
         need_haskell_lib=0
@@ -163,13 +160,16 @@ fine_tune_linux_rpaths() {
         while IFS= read -r lib; do
           [[ -z "${lib}" ]] && continue
 
-          if select_path="x86_64-conda-linux-gnu/sysroot/lib64" \
-            && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
-              (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_sysroot_lib64=1
-          elif select_path="x86_64-conda-linux-gnu/sysroot/usr/lib64" \
-            && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
-              (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") &&  need_sysroot_usr_lib64=1
-          elif select_path="x86_64-conda-linux-gnu/lib" \
+          # glibc-family libraries come from the host system at runtime; the
+          # build sysroot (glibc 2.17) must never end up in the runtime rpath
+          case "${lib}" in
+            libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libutil.so.*|\
+            libresolv.so.*|libnsl.so.*|libanl.so.*|libcrypt.so.*|libmvec.so.*|ld-linux*)
+              continue
+              ;;
+          esac
+
+          if select_path="x86_64-conda-linux-gnu/lib" \
             && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
               (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_conda_lib=1
           elif select_path="ghc-bootstrap/lib/private" \
@@ -183,7 +183,7 @@ fine_tune_linux_rpaths() {
               (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_prefix_lib=1
           fi
 
-          if [[ ${need_private} == 0 ]] && [[ ${need_haskell_lib} == 0 ]] && [[ ${need_prefix_lib} == 0 ]] && [[ ${need_conda_lib} == 0 ]] && [[ ${need_sysroot_usr_lib64} == 0 ]] && [[ ${need_sysroot_lib64} == 0 ]]; then
+          if [[ ${need_private} == 0 ]] && [[ ${need_haskell_lib} == 0 ]] && [[ ${need_prefix_lib} == 0 ]] && [[ ${need_conda_lib} == 0 ]]; then
             echo -n "DBG: NEEDED lib ${lib} - NOT FOUND"
             exit 1
           fi
@@ -194,8 +194,6 @@ fine_tune_linux_rpaths() {
         fi
 
         rpath=""
-        [[ $need_sysroot_lib64 == 1 ]]     && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/x86_64-conda-linux-gnu/sysroot/lib64"
-        [[ $need_sysroot_usr_lib64 == 1 ]] && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/x86_64-conda-linux-gnu/sysroot/usr/lib64"
         [[ $need_conda_lib == 1 ]]         && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/x86_64-conda-linux-gnu/lib"
         [[ $need_private == 1 ]]           && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/ghc-bootstrap/lib/private"
         [[ $need_haskell_lib == 1 ]]       && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/x86_64-linux-ghc-${PKG_VERSION}"
@@ -206,15 +204,29 @@ fine_tune_linux_rpaths() {
         # Removing the RPATH damages ghc-pkg and hc-iserv-dyn-ghc
         patchelf --force-rpath --set-rpath "${rpath}${current_rpath:+:$current_rpath}" "${binary}"
 
-        if [[ "${binary}" != *".so"* ]]; then
-          # Anchor interpreter to the versionned loader
-          echo -n ":"
-          patchelf --set-interpreter "${PREFIX}/ghc-bootstrap/lib/private/ld-2.17.so" "${binary}" && echo -n "*"
-        fi
         echo -n "]"
       fi
     done
   done
+}
+
+# linux-64: the bindist runs against the host glibc, so the package must not
+# need anything newer than glibc 2.17 (the __glibc >= 2.17 contract)
+check_glibc_2_17() {
+  local f glibc_check_failed=0
+  while read -r f; do
+    if file "${f}" | grep -q ELF; then
+      if readelf --dyn-syms -W "${f}" 2>/dev/null | grep -Eq 'GLIBC_2\.(1[89]|2[0-9]|3[0-9])'; then
+        echo "ERROR: ${f} still references glibc newer than 2.17"
+        readelf --dyn-syms -W "${f}" 2>/dev/null | grep -E 'GLIBC_2\.(1[89]|2[0-9]|3[0-9])' || true
+        glibc_check_failed=1
+      fi
+    fi
+  done < <(find "${PREFIX}/ghc-bootstrap" -type f)
+  if [[ "${glibc_check_failed}" != "0" ]]; then
+    exit 1
+  fi
+  echo "glibc 2.17 compatibility check passed"
 }
 
 # linux-aarch64: make the deb10 bindist usable against the glibc 2.17 sysroot
@@ -227,6 +239,10 @@ patch_glibc_compat_aarch64() {
   mkdir -p "${private_dir}"
   ${CC} -shared -fPIC -O2 -Wl,-soname,libghc_glibc_compat.so \
     -o "${private_dir}"/libghc_glibc_compat.so "${RECIPE_DIR}"/glibc_compat.c
+
+  # Static copy for programs linked by this ghc (full path in the settings file)
+  ${CC} -c -fPIC -O2 -o "${SRC_DIR}"/glibc_compat.o "${RECIPE_DIR}"/glibc_compat.c
+  "${AR:-${HOST}-ar}" rcs "${private_dir}"/libghc_glibc_compat.a "${SRC_DIR}"/glibc_compat.o
 
   # Static archives: fcntl64 and fcntl share the same ABI on aarch64
   find "${install_dir}" -type f -name 'libHSbase-*.a' | while read -r f; do
@@ -296,6 +312,32 @@ add_tinfo_runpath() {
   echo " done"
 }
 
+# linux: the ghc loader would dlopen the glibc 2.17 sysroot librt/libdl named by unix's
+# extra-libraries; extra-ghci-libraries replaces extra-libraries for the interpreter only.
+add_unix_ghci_libraries() {
+  local pkgdb="${PREFIX}/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/package.conf.d"
+  local f block
+  if ! compgen -G "${pkgdb}/unix-*.conf" > /dev/null; then
+    echo "ERROR: no unix-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+  for f in "${pkgdb}"/unix-*.conf "${pkgdb}"/unix-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    block=$(perl -0ne 'print $1 if /^(extra-libraries:[^\n]*(?:\n[ \t]+[^\n]*)*)/m' "${f}")
+    echo "${f}: ${block}"
+    if grep -Eq '(^|[[:space:],:])(rt|dl)([[:space:],]|$)' <<< "${block}"; then
+      if ! grep -Eq '(^|[[:space:],:])util([[:space:],]|$)' <<< "${block}"; then
+        echo "ERROR: ${f} extra-libraries has rt/dl but not util; rethink the ghci-libraries fix"
+        exit 1
+      fi
+      if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+        perl -0 -i -pe 's/^(extra-libraries:[^\n]*(?:\n[ \t]+[^\n]*)*)/$1\nextra-ghci-libraries: util/m' "${f}"
+      fi
+      grep -q '^extra-ghci-libraries:' "${f}" || { echo "ERROR: no extra-ghci-libraries in ${f}"; exit 1; }
+    fi
+  done
+}
+
 unset build_alias
 unset host_alias
 
@@ -316,7 +358,6 @@ if [[ ! -d bootstrap-ghc ]]; then
     else
       perl -i -pe "s|/lib64/libc.so.6|libc.so.6|g" "$sysroot_libc_script"
       perl -i -pe "s|/usr/lib64/libc_nonshared.a|libc_nonshared.a|g" "$sysroot_libc_script"
-      perl -i -pe "s|/lib64/ld-linux-x86-64.so.2|ld-2.17.so|g" "$sysroot_libc_script"
     fi
   fi
 
@@ -346,6 +387,7 @@ if [[ ! -d bootstrap-ghc ]]; then
   if [[ "${target_platform}" == "linux-aarch64" ]]; then
     patch_glibc_compat_aarch64
     add_tinfo_runpath
+    add_unix_ghci_libraries
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
@@ -375,11 +417,10 @@ if [[ ! -d bootstrap-ghc ]]; then
     cp "${BUILD_PREFIX}"/lib/libtinfo.so.5* "${PREFIX}"/ghc-bootstrap/lib/private/ 2>/dev/null || true
     cp "${BUILD_PREFIX}"/lib/libtinfow.so.5* "${PREFIX}"/ghc-bootstrap/lib/private/ 2>/dev/null || true
 
-    # We seem to have an issue with using a loader different than 2.17 for ghc-pkg
-    cp "${BUILD_PREFIX}"/x86_64-conda-linux-gnu/sysroot/lib64/ld-2.17.so* "${PREFIX}"/ghc-bootstrap/lib/private/ 2>/dev/null || true
-    
     # Fine tune RPATHs
     fine_tune_linux_rpaths
+    check_glibc_2_17
+    add_unix_ghci_libraries
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
