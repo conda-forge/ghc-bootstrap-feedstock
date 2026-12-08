@@ -29,7 +29,7 @@ source:
       target_directory: bootstrap-ghc
 
 build:
-  number: 7
+  number: 8
   dynamic_linking:
     binary_relocation:
       - ghc-bootstrap/lib/${{ version }}/bin/*
@@ -118,6 +118,7 @@ tests:
         - if: linux and aarch64
           then:
             - ghc-bootstrap/lib/ghc-${{ version }}/lib/private/libghc_glibc_compat.so
+            - ghc-bootstrap/lib/ghc-${{ version }}/lib/private/libghc_glibc_compat.a
 
         - if: unix
           then:
@@ -232,6 +233,43 @@ tests:
             - ${{ compiler('c') }}
             - ${{ stdlib('c') }}
         - if: not unix
+          then: binutils
+
+  # Template Haskell runs ghc's in-process linker: it must not dlopen sysroot libs
+  - script:
+      - if: unix
+        then: |
+          set -eu
+          ${PREFIX}/ghc-bootstrap/bin/ghc -itesting/th -outputdir th_build testing/th/Main.hs -o th_test
+          out="$(./th_test)"
+          printf '%s\n' "${out}"
+          [ "${out}" = "$(printf 'th-ok\n42')" ]
+          # User programs must not depend on the glibc shim (static archive only)
+          if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
+            if readelf -d th_test | grep -E 'NEEDED|RPATH|RUNPATH' | grep -q ghc_glibc_compat; then
+              echo "ERROR: th_test references libghc_glibc_compat"
+              readelf -d th_test
+              exit 1
+            fi
+            if readelf -d th_test | grep -E 'RPATH|RUNPATH' | grep -q private; then
+              echo "ERROR: th_test has an rpath into the private dir"
+              exit 1
+            fi
+          fi
+        else: echo "Template Haskell test skipped on Windows"
+    files:
+      recipe:
+        - testing/
+    requirements:
+      run:
+        - if: win
+          then:
+            - ${{ compiler('m2w64_c') }}
+            - ${{ stdlib('m2w64_c') }}
+          else:
+            - ${{ compiler('c') }}
+            - ${{ stdlib('c') }}
+        - if: linux and aarch64
           then: binutils
 
 about:

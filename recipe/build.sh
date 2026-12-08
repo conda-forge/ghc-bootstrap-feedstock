@@ -34,15 +34,21 @@ update_settings() {
     # On occasion, the build_prefix was hardcoded
     perl -i -pe 's#($ENV{BUILD_PREFIX}|$ENV{PREFIX})/bin/##g' "${settings_file}"
 
-    # Add system libs (private dir in comma form only, never in "ld flags")
-    perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-L${settings_topdir}/lib -Wl,-rpath,${settings_topdir}/lib -Wl,-rpath-link,${settings_topdir}/lib -Wl,-L${settings_private} -Wl,-rpath,${settings_private} -Wl,-rpath-link,${settings_private} -Wl,-L${settings_private} -lghc_glibc_compat\"#g" "${settings_file}"
+    # Add conda libs. User programs get the glibc shim as a STATIC archive by full
+    # path (never the .so: no DT_NEEDED, no rpath into the private dir). The settings
+    # link flags come before the objects on the gcc line, so the single-member
+    # archive is wrapped in --whole-archive instead of relying on link order.
+    # rpath-link (link-time only) lets ld resolve libghc_glibc_compat.so, which
+    # ghc's own libHSbase.so needs.
+    perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-L${settings_topdir}/lib -Wl,-rpath,${settings_topdir}/lib -Wl,-rpath-link,${settings_topdir}/lib -Wl,-rpath-link,${settings_private} -Wl,--whole-archive,${settings_private}/libghc_glibc_compat.a,--no-whole-archive\"#g" "${settings_file}"
     perl -i -pe "s#(ld flags\", \")([^\"]*)\"#\1\2 -L${settings_topdir}/lib -rpath ${settings_topdir}/lib -rpath-link ${settings_topdir}/lib\"#g" "${settings_file}"
 
-    # Add sysroot
+    # Add sysroot headers. No sysroot lib dirs as -L in the link flags: ghc's
+    # in-process linker would dlopen the 2.17 sysroot libs (librt, ...) into a
+    # process running on the host glibc. The conda gcc/ld find the sysroot libs
+    # (libc.so script, libc_nonshared.a) through their built-in sysroot.
     perl -i -pe "s#(C compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_sysroot}/usr/include\"#g" "${settings_file}"
     perl -i -pe "s#(C\+\+ compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_sysroot}/usr/include\"#g" "${settings_file}"
-    perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-L${settings_sysroot}/lib64 -Wl,-L${settings_sysroot}/usr/lib64 -Wl,-L${settings_sysroot}/lib -Wl,-L${settings_sysroot}/usr/lib\"#g" "${settings_file}"
-    perl -i -pe "s#(ld flags\", \")([^\"]*)\"#\1\2 -L${settings_sysroot}/lib64 -L${settings_sysroot}/usr/lib64 -L${settings_sysroot}/lib -L${settings_sysroot}/usr/lib\"#g" "${settings_file}"
 
     # Remove no-pie
     perl -i -pe "s#(compiler supports -no-pie\", \")[^\"]*\"#\1YES\"#g" "${settings_file}"
@@ -58,14 +64,10 @@ update_settings() {
     compiling="${compiling} -isystem=\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/usr/include -D_GNU_SOURCE"
 
     clang_linking="--sysroot=\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot"
-    clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/lib64"
-    clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/usr/lib64"
     clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../x86_64-conda-linux-gnu/lib"
     clang_linking="${clang_linking} -Wl,-L\\\$topdir/../../../../lib"
 
     ld_linking="--sysroot=\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot"
-    ld_linking="${ld_linking} -L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/lib64"
-    ld_linking="${ld_linking} -L\\\$topdir/../../../../x86_64-conda-linux-gnu/sysroot/usr/lib64"
     ld_linking="${ld_linking} -L\\\$topdir/../../../../x86_64-conda-linux-gnu/lib"
     ld_linking="${ld_linking} -L\\\$topdir/../../../../lib"
 
@@ -266,6 +268,10 @@ if [[ ! -d bootstrap-ghc ]]; then
     # Make the deb10 bindist usable against the glibc 2.17 sysroot
     echo "Patching glibc 2.27/2.28 symbol references"
     ${CC} -shared -fPIC -O2 -Wl,-soname,libghc_glibc_compat.so -o "${privatedir}"/libghc_glibc_compat.so "${RECIPE_DIR}"/building/glibc_compat.c
+
+    # Static copy for programs linked by this ghc (full path in the settings file)
+    ${CC} -c -fPIC -O2 -o "${SRC_DIR}"/glibc_compat.o "${RECIPE_DIR}"/building/glibc_compat.c
+    "${AR:-${HOST}-ar}" rcs "${privatedir}"/libghc_glibc_compat.a "${SRC_DIR}"/glibc_compat.o
 
     # Static archives: fcntl64 and fcntl share the same ABI on aarch64
     find "${ghc_installdir}" -type f -name 'libHSbase-*.a' | while read -r f; do
