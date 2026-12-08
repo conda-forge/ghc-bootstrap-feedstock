@@ -114,7 +114,6 @@ tests:
             - ghc-bootstrap/lib/private/libncurses.so.5
             - ghc-bootstrap/lib/private/libtinfo.so.5
             - ghc-bootstrap/lib/private/libtinfow.so.5
-            - ghc-bootstrap/lib/private/ld-2.17.so
 
         - if: linux and aarch64
           then:
@@ -177,6 +176,34 @@ tests:
         test -n "$(find "${_prefix}/ghc-bootstrap" -name package.cache -print -quit)"
     requirements:
       run:
+        - if: win
+          then:
+            - m2-bash
+            - m2-coreutils
+            - m2-findutils
+
+  - script:
+      interpreter: bash
+      content: |
+        # linux-64 ghc must run against the host glibc, not the build sysroot
+        # (GLIBC_ABI_DT_RELR failure): no sysroot rpath, no ld-2.17 interpreter
+        set -eu
+        [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] || exit 0
+        status=0
+        while IFS= read -r f; do
+          rpath="$(patchelf --print-rpath "${f}" 2>/dev/null)" || continue
+          interp="$(patchelf --print-interpreter "${f}" 2>/dev/null || true)"
+          if [[ "${rpath}" == *sysroot* ]] || [[ "${interp}" == *ld-2.17* ]]; then
+            echo "ERROR: ${f}: rpath='${rpath}' interpreter='${interp}'"
+            status=1
+          fi
+        done < <(find "${PREFIX}"/ghc-bootstrap/bin "${PREFIX}"/ghc-bootstrap/lib/ghc-*/bin \
+                      "${PREFIX}"/ghc-bootstrap/lib/ghc-*/lib -type f \( -perm -u+x -o -name '*.so' -o -name '*.so.*' \))
+        exit "${status}"
+    requirements:
+      run:
+        - if: linux and x86_64
+          then: patchelf
         - if: win
           then:
             - m2-bash

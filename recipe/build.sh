@@ -137,8 +137,6 @@ fine_tune_linux_rpaths() {
 
         needed_libs=$(readelf -d "${binary}" | grep "NEEDED" | grep -o '\[.*\]' | tr -d '[]')
 
-        need_sysroot_lib64=0
-        need_sysroot_usr_lib64=0
         need_conda_lib=0
         need_prefix_lib=0
         need_haskell_lib=0
@@ -146,13 +144,16 @@ fine_tune_linux_rpaths() {
         while IFS= read -r lib; do
           [[ -z "${lib}" ]] && continue
 
-          if select_path="x86_64-conda-linux-gnu/sysroot/lib64" \
-            && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
-              (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_sysroot_lib64=1
-          elif select_path="x86_64-conda-linux-gnu/sysroot/usr/lib64" \
-            && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
-              (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") &&  need_sysroot_usr_lib64=1
-          elif select_path="x86_64-conda-linux-gnu/lib" \
+          # glibc-family libraries come from the host system at runtime; the
+          # build sysroot (glibc 2.17) must never end up in the runtime rpath
+          case "${lib}" in
+            libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libutil.so.*|\
+            libresolv.so.*|libnsl.so.*|libanl.so.*|libcrypt.so.*|libmvec.so.*|ld-linux*)
+              continue
+              ;;
+          esac
+
+          if select_path="x86_64-conda-linux-gnu/lib" \
             && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
               (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_conda_lib=1
           elif select_path="ghc-bootstrap/lib/private" \
@@ -166,7 +167,7 @@ fine_tune_linux_rpaths() {
               (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_prefix_lib=1
           fi
 
-          if [[ ${need_private} == 0 ]] && [[ ${need_haskell_lib} == 0 ]] && [[ ${need_prefix_lib} == 0 ]] && [[ ${need_conda_lib} == 0 ]] && [[ ${need_sysroot_usr_lib64} == 0 ]] && [[ ${need_sysroot_lib64} == 0 ]]; then
+          if [[ ${need_private} == 0 ]] && [[ ${need_haskell_lib} == 0 ]] && [[ ${need_prefix_lib} == 0 ]] && [[ ${need_conda_lib} == 0 ]]; then
             echo -n "DBG: NEEDED lib ${lib} - NOT FOUND"
             exit 1
           fi
@@ -177,8 +178,6 @@ fine_tune_linux_rpaths() {
         fi
 
         rpath=""
-        [[ $need_sysroot_lib64 == 1 ]]     && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/x86_64-conda-linux-gnu/sysroot/lib64"
-        [[ $need_sysroot_usr_lib64 == 1 ]] && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/x86_64-conda-linux-gnu/sysroot/usr/lib64"
         [[ $need_conda_lib == 1 ]]         && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/x86_64-conda-linux-gnu/lib"
         [[ $need_private == 1 ]]           && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/ghc-bootstrap/lib/private"
         [[ $need_haskell_lib == 1 ]]       && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/x86_64-linux-ghc-${PKG_VERSION}"
@@ -189,15 +188,29 @@ fine_tune_linux_rpaths() {
         # Removing the RPATH damages ghc-pkg and hc-iserv-dyn-ghc
         patchelf --force-rpath --set-rpath "${rpath}${current_rpath:+:$current_rpath}" "${binary}"
 
-        if [[ "${binary}" != *".so"* ]]; then
-          # Anchor interpreter to the versionned loader
-          echo -n ":"
-          patchelf --set-interpreter "${PREFIX}/ghc-bootstrap/lib/private/ld-2.17.so" "${binary}" && echo -n "*"
-        fi
         echo -n "]"
       fi
     done
   done
+}
+
+# linux-64: the centos7 bindist runs against the host glibc, so the package must
+# not need anything newer than glibc 2.17 (the __glibc >= 2.17 contract)
+check_glibc_2_17() {
+  local f glibc_check_failed=0
+  while read -r f; do
+    if file "${f}" | grep -q ELF; then
+      if readelf --dyn-syms -W "${f}" 2>/dev/null | grep -Eq 'GLIBC_2\.(1[89]|2[0-9]|3[0-9])'; then
+        echo "ERROR: ${f} still references glibc newer than 2.17"
+        readelf --dyn-syms -W "${f}" 2>/dev/null | grep -E 'GLIBC_2\.(1[89]|2[0-9]|3[0-9])' || true
+        glibc_check_failed=1
+      fi
+    fi
+  done < <(find "${PREFIX}/ghc-bootstrap" -type f)
+  if [[ "${glibc_check_failed}" != "0" ]]; then
+    exit 1
+  fi
+  echo "glibc 2.17 compatibility check passed"
 }
 
 unset build_alias
@@ -220,7 +233,6 @@ if [[ ! -d bootstrap-ghc ]]; then
     sysroot_libc_script="${BUILD_PREFIX}/x86_64-conda-linux-gnu/sysroot/usr/lib64/libc.so"
     perl -i -pe "s|/lib64/libc.so.6|libc.so.6|g" "$sysroot_libc_script"
     perl -i -pe "s|/usr/lib64/libc_nonshared.a|libc_nonshared.a|g" "$sysroot_libc_script"
-    perl -i -pe "s|/lib64/ld-linux-x86-64.so.2|ld-2.17.so|g" "$sysroot_libc_script"
   fi
 
   echo "Configuring ..."
@@ -347,11 +359,9 @@ if [[ ! -d bootstrap-ghc ]]; then
     cp "${BUILD_PREFIX}"/lib/libtinfo.so.5* "${PREFIX}"/ghc-bootstrap/lib/private/ 2>/dev/null || true
     cp "${BUILD_PREFIX}"/lib/libtinfow.so.5* "${PREFIX}"/ghc-bootstrap/lib/private/ 2>/dev/null || true
 
-    # We seem to have an issue with using a loader different than 2.17 for ghc-pkg
-    cp "${BUILD_PREFIX}"/x86_64-conda-linux-gnu/sysroot/lib64/ld-2.17.so* "${PREFIX}"/ghc-bootstrap/lib/private/ 2>/dev/null || true
-    
     # Fine tune RPATHs
     fine_tune_linux_rpaths
+    check_glibc_2_17
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
