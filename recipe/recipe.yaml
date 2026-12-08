@@ -29,7 +29,7 @@ source:
       target_directory: bootstrap-ghc
 
 build:
-  number: 2
+  number: 3
   dynamic_linking:
     binary_relocation:
       - ghc-bootstrap/lib/${{ version }}/bin/*
@@ -174,6 +174,34 @@ tests:
         # - if: not unix
         #   then: binutils
 
+  - if: unix
+    then:
+      script:
+        interpreter: bash
+        content: |
+          # activate.d script must work with CONDA_PREFIX unset
+          set -e
+          unset CONDA_PREFIX
+          # env activation may already have created the cache; start clean
+          find "${PREFIX}/ghc-bootstrap" -name package.cache -delete
+          bash -c 'source "$1"' _ "${PREFIX}/etc/conda/activate.d/ghc-bootstrap_activate.sh"
+          # ghc-pkg recache must have actually run
+          test -n "$(find "${PREFIX}/ghc-bootstrap" -name package.cache -print -quit)"
+      requirements:
+        run:
+          - findutils
+
+  - if: win
+    then:
+      script:
+        - set "CONDA_PREFIX="
+        - for /r "%PREFIX%\ghc-bootstrap" %%f in (package.cache) do if exist "%%f" del /q "%%f"
+        - call "%PREFIX%\etc\conda\activate.d\ghc-bootstrap_activate.bat"
+        - if errorlevel 1 exit /b 1
+        - set "_found="
+        - for /r "%PREFIX%\ghc-bootstrap" %%f in (package.cache) do if exist "%%f" set "_found=1"
+        - if not defined _found exit /b 1
+
   - script:
       - if: unix
         then: |
@@ -199,6 +227,39 @@ tests:
             - ${{ stdlib('c') }}
         # - if: not unix
         #   then: binutils
+
+  # Template Haskell runs ghc's in-process linker: it must not dlopen sysroot libs
+  - script:
+      - if: unix
+        then: |
+          set -eu
+          ${PREFIX}/ghc-bootstrap/bin/ghc -itesting/th -outputdir th_build testing/th/Main.hs -o th_test
+          out="$(./th_test)"
+          printf '%s\n' "${out}"
+          [ "${out}" = "$(printf 'th-ok\n42')" ]
+          # No rpath into a sysroot (aarch64 has readelf via binutils)
+          if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
+            if readelf -d th_test | grep -E 'RPATH|RUNPATH' | grep -q sysroot; then
+              echo "ERROR: th_test has an rpath into a sysroot"
+              readelf -d th_test
+              exit 1
+            fi
+          fi
+        else: echo "Template Haskell test skipped on Windows"
+    files:
+      recipe:
+        - testing/
+    requirements:
+      run:
+        - if: win
+          then:
+            - ${{ compiler('m2w64_c') }}
+            - ${{ stdlib('m2w64_c') }}
+          else:
+            - ${{ compiler('c') }}
+            - ${{ stdlib('c') }}
+        - if: linux and aarch64
+          then: binutils
 
 about:
   homepage: https://haskell.org/ghc/

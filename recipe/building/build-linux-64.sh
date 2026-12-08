@@ -36,8 +36,8 @@ perl -i -pe "s#(ld flags\", \")([^\"]*)\"#\1\2 -L${settings_private} -rpath ${se
 # Add sysroot
 perl -i -pe "s#(C compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_topdir}/x86_64-conda-linux-gnu/sysroot/usr/include\"#g" "${settings_file}"
 perl -i -pe "s#(C\+\+ compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_topdir}/x86_64-conda-linux-gnu/sysroot/usr/include\"#g" "${settings_file}"
-perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-L${settings_topdir}/x86_64-conda-linux-gnu/sysroot/lib64 -Wl,-L${settings_topdir}/x86_64-conda-linux-gnu/sysroot/usr/lib64\"#g" "${settings_file}"
-perl -i -pe "s#(ld flags\", \")([^\"]*)\"#\1\2 -L${settings_topdir}/x86_64-conda-linux-gnu/sysroot/lib64 -L${settings_topdir}/x86_64-conda-linux-gnu/sysroot/usr/lib64\"#g" "${settings_file}"
+# No sysroot lib dirs as -L in the link flags: ghc's in-process linker (Template
+# Haskell) would dlopen the 2.17 sysroot libs into a process on the host glibc.
 
 # # Add FLAGS
 # perl -i -pe "s#(C compiler flags\", \")([^\"]*)\"#\1\2 ${CFLAGS}\"#g" "${settings_file}"
@@ -64,6 +64,22 @@ find "${_topdir}"/bin -name "ghc*" -type f -executable | while read -r binary; d
   fi
 done
 echo " done"
+
+# Verification gate: the centos7 bindist runs against the host glibc, so nothing
+# newer than glibc 2.17 may be needed (the __glibc >= 2.17 contract)
+glibc_check_failed=0
+while read -r f; do
+  if file "$f" | grep -q ELF; then
+    if readelf --dyn-syms -W "$f" 2>/dev/null | grep -Eq 'GLIBC_2\.(1[89]|2[0-9]|3[0-9])'; then
+      echo "ERROR: $f still references glibc newer than 2.17"
+      glibc_check_failed=1
+    fi
+  fi
+done < <(find "${GHC_INSTALLDIR}" -type f)
+if [[ "${glibc_check_failed}" != "0" ]]; then
+  exit 1
+fi
+echo "glibc 2.17 compatibility check passed"
 
 # Verify sysroot compatibility
 echo "Verify sysroot compatibility"
