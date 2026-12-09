@@ -104,6 +104,45 @@ if [[ "${unix_confs}" == "0" ]]; then
   exit 1
 fi
 
+# ghc-prim's extra-libraries c/m send the loader to the sysroot libc.so script;
+# extra-ghci-libraries: util keeps it off.
+ghc_prim_confs=0
+for f in "${pkgdb}"/ghc-prim-*.conf "${pkgdb}"/ghc-prim-*.conf.copy; do
+  [[ -f "${f}" ]] || continue
+  [[ "${f}" == *.conf ]] && ghc_prim_confs=$((ghc_prim_confs + 1))
+  echo "${f}: $(grep '^extra-libraries:' "${f}" || echo 'no extra-libraries line')"
+  if grep -E '^extra-libraries:' "${f}" | grep -Eq '[[:space:]:](c|m)([[:space:]]|$)'; then
+    if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+      perl -i -pe 's/^(extra-libraries:.*)$/$1\nextra-ghci-libraries: util/' "${f}"
+    fi
+  fi
+done
+if [[ "${ghc_prim_confs}" == "0" ]]; then
+  echo "ERROR: no ghc-prim-*.conf found in ${pkgdb}"
+  exit 1
+fi
+
+# ghc-bignum's extra-libraries gmp: the loader only searches the package's own dirs,
+# so add the conda lib dir to dynamic-library-dirs (relocatable via ${pkgroot}).
+bignum_confs=0
+for f in "${pkgdb}"/ghc-bignum-*.conf "${pkgdb}"/ghc-bignum-*.conf.copy; do
+  [[ -f "${f}" ]] || continue
+  [[ "${f}" == *.conf ]] && bignum_confs=$((bignum_confs + 1))
+  echo "${f}: $(grep '^extra-libraries:' "${f}" || echo 'no extra-libraries line')"
+  echo "${f}: $(grep -A2 '^dynamic-library-dirs:' "${f}" || echo 'no dynamic-library-dirs line')"
+  if ! grep -q '^dynamic-library-dirs:' "${f}"; then
+    echo "ERROR: ${f} has no dynamic-library-dirs line"
+    exit 1
+  fi
+  if ! grep -q '[$]{pkgroot}/[.][.]/[.][.]/[.][.]/lib' "${f}"; then
+    perl -i -pe 's|^(dynamic-library-dirs:.*)$|$1 \${pkgroot}/../../../lib|' "${f}"
+  fi
+done
+if [[ "${bignum_confs}" == "0" ]]; then
+  echo "ERROR: no ghc-bignum-*.conf found in ${pkgdb}"
+  exit 1
+fi
+
 # Verify sysroot compatibility
 echo "Verify sysroot compatibility"
 printf 'import System.Posix.Signals\nmain = installHandler sigTERM Default Nothing >> putStrLn "Signal test"\n' > signal_test.hs
