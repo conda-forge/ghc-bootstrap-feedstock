@@ -338,6 +338,52 @@ add_unix_ghci_libraries() {
   done
 }
 
+# ghc-prim's extra-libraries c/m send the loader to the sysroot libc.so script; extra-ghci-libraries: util keeps it off.
+# ghc-bignum's gmp: the loader only searches the package's own dirs, so add the conda lib dir.
+# Both edits are conditional on what the conf lists (libraries may live in ghc-internal on newer GHC).
+add_prim_bignum_ghci_fixes() {
+  local pkgdb="${PREFIX}/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/package.conf.d"
+  local conda_lib='${pkgroot}/../../../../lib'
+  local f block
+  if ! compgen -G "${pkgdb}/ghc-prim-*.conf" > /dev/null; then
+    echo "ERROR: no ghc-prim-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+  if ! compgen -G "${pkgdb}/ghc-bignum-*.conf" > /dev/null; then
+    echo "ERROR: no ghc-bignum-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+
+  for f in "${pkgdb}"/ghc-prim-*.conf "${pkgdb}"/ghc-prim-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    block=$(perl -0ne 'print $1 if /^(extra-libraries:[^\n]*(?:\n[ \t]+[^\n]*)*)/m' "${f}")
+    echo "${f##*/}: ${block}"
+    if grep -Eq '(^|[[:space:],:])(c|m)([[:space:],]|$)' <<< "${block}"; then
+      if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+        perl -0 -i -pe 's/^(extra-libraries:[^\n]*(?:\n[ \t]+[^\n]*)*)/$1\nextra-ghci-libraries: util/m' "${f}"
+      fi
+      grep -q '^extra-ghci-libraries:' "${f}" || { echo "ERROR: no extra-ghci-libraries in ${f}"; exit 1; }
+    else
+      echo "${f##*/}: no c/m in extra-libraries, skipped"
+    fi
+  done
+
+  for f in "${pkgdb}"/ghc-bignum-*.conf "${pkgdb}"/ghc-bignum-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    block=$(perl -0ne 'print $1 if /^(extra-libraries:[^\n]*(?:\n[ \t]+[^\n]*)*)/m' "${f}")
+    echo "${f##*/}: ${block}"
+    if grep -Eq '(^|[[:space:],:])gmp([[:space:],]|$)' <<< "${block}"; then
+      grep -q '^dynamic-library-dirs:' "${f}" || { echo "ERROR: no dynamic-library-dirs in ${f}"; exit 1; }
+      if ! grep -qF "${conda_lib}" "${f}"; then
+        perl -i -pe 's|^(dynamic-library-dirs:.*)$|$1 \${pkgroot}/../../../../lib|' "${f}"
+      fi
+      grep -qF "${conda_lib}" "${f}" || { echo "ERROR: conda lib dir missing in ${f}"; exit 1; }
+    else
+      echo "${f##*/}: ghc-bignum: no gmp, skipped"
+    fi
+  done
+}
+
 unset build_alias
 unset host_alias
 
@@ -388,6 +434,7 @@ if [[ ! -d bootstrap-ghc ]]; then
     patch_glibc_compat_aarch64
     add_tinfo_runpath
     add_unix_ghci_libraries
+    add_prim_bignum_ghci_fixes
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
@@ -421,6 +468,7 @@ if [[ ! -d bootstrap-ghc ]]; then
     fine_tune_linux_rpaths
     check_glibc_2_17
     add_unix_ghci_libraries
+    add_prim_bignum_ghci_fixes
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"

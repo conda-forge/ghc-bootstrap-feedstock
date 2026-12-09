@@ -263,7 +263,10 @@ tests:
             if ${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-libraries --simple-output | grep -Eqw 'rt|dl'; then
               [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-ghci-libraries --simple-output)" = "util" ] || exit 1
             fi
-            ${PREFIX}/ghc-bootstrap/bin/ghc -package unix -dynamic-too -outputdir th_unix_build testing/th/UnixTH.hs -o th_unix_test || exit 1
+            if ${PREFIX}/ghc-bootstrap/bin/ghc-pkg field ghc-prim extra-libraries --simple-output | grep -Eq '(^|[[:space:]])(c|m)([[:space:]]|$)'; then
+              [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field ghc-prim extra-ghci-libraries --simple-output)" = "util" ] || exit 1
+            fi
+            ${PREFIX}/ghc-bootstrap/bin/ghc -package unix -dynamic-too -Werror=missed-extra-shared-lib -outputdir th_unix_build testing/th/UnixTH.hs -o th_unix_test || exit 1
             ./th_unix_test || exit 1
           fi
         else: echo "Template Haskell test skipped on Windows"
