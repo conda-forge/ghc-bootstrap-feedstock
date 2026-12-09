@@ -29,7 +29,7 @@ source:
       target_directory: bootstrap-ghc
 
 build:
-  number: 4
+  number: 5
   dynamic_linking:
     binary_relocation:
       - ghc-bootstrap/lib/${{ version }}/bin/*
@@ -244,6 +244,14 @@ tests:
               readelf -d th_test
               exit 1
             fi
+          fi
+          # The interpreter must load unix via extra-ghci-libraries, not sysroot librt/libdl
+          if [ "$(uname -s)" = "Linux" ]; then
+            if ${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-libraries --simple-output | grep -Eq '(^|[[:space:]])(rt|dl)([[:space:]]|$)'; then
+              [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-ghci-libraries --simple-output)" = "util" ] || exit 1
+            fi
+            ${PREFIX}/ghc-bootstrap/bin/ghc -package unix -dynamic-too -outputdir th_unix_build testing/th/UnixTH.hs -o th_unix_test || exit 1
+            ./th_unix_test || exit 1
           fi
         else: echo "Template Haskell test skipped on Windows"
     files:

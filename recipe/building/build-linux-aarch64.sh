@@ -115,6 +115,29 @@ find "${GHC_INSTALLDIR}" -type f | while read -r f; do
 done
 echo " done"
 
+# The ghc loader would dlopen the glibc 2.17 sysroot librt/libdl named by unix's
+# extra-libraries; extra-ghci-libraries replaces extra-libraries for the interpreter only.
+pkgdb="${_topdir}/package.conf.d"
+unix_confs=0
+for f in "${pkgdb}"/unix-*.conf "${pkgdb}"/unix-*.conf.copy; do
+  [[ -f "${f}" ]] || continue
+  [[ "${f}" == *.conf ]] && unix_confs=$((unix_confs + 1))
+  echo "${f}: $(grep '^extra-libraries:' "${f}" || echo 'no extra-libraries line')"
+  if grep -E '^extra-libraries:' "${f}" | grep -Eq '[[:space:]:](rt|dl)([[:space:]]|$)'; then
+    if ! grep -q '^extra-libraries:.*[[:space:]]util\([[:space:]]\|$\)' "${f}"; then
+      echo "ERROR: ${f} lists rt/dl but not util in extra-libraries"
+      exit 1
+    fi
+    if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+      perl -i -pe 's/^(extra-libraries:.*)$/$1\nextra-ghci-libraries: util/' "${f}"
+    fi
+  fi
+done
+if [[ "${unix_confs}" == "0" ]]; then
+  echo "ERROR: no unix-*.conf found in ${pkgdb}"
+  exit 1
+fi
+
 # Verify sysroot compatibility
 echo "Verify sysroot compatibility"
 printf 'import System.Posix.Signals\nmain = installHandler sigTERM Default Nothing >> putStrLn "Signal test"\n' > signal_test.hs
