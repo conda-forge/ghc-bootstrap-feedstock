@@ -29,7 +29,7 @@ source:
       target_directory: bootstrap-ghc
 
 build:
-  number: 8
+  number: 9
   dynamic_linking:
     binary_relocation:
       - ghc-bootstrap/lib/${{ version }}/bin/*
@@ -255,6 +255,12 @@ tests:
               echo "ERROR: th_test has an rpath into the private dir"
               exit 1
             fi
+          fi
+          # The interpreter must load unix via extra-ghci-libraries, not sysroot librt/libdl
+          if [ "$(uname -s)" = "Linux" ]; then
+            [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-ghci-libraries --simple-output)" = "util" ] || exit 1
+            ${PREFIX}/ghc-bootstrap/bin/ghc -package unix -dynamic-too -outputdir th_unix_build testing/th/UnixTH.hs -o th_unix_test || exit 1
+            ./th_unix_test || exit 1
           fi
         else: echo "Template Haskell test skipped on Windows"
     files:
