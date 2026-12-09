@@ -207,6 +207,59 @@ add_unix_ghci_libraries() {
   fi
 }
 
+# ghc-prim's extra-libraries c/m send the loader to the sysroot libc.so script, extra-ghci-libraries: util keeps it off;
+# ghc-bignum's gmp: the loader only searches the package's own dirs, so add the conda lib dir.
+add_prim_bignum_ghci_fixes() {
+  local pkgdb="${PREFIX}/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/package.conf.d"
+  local f line n=0
+  for f in "${pkgdb}"/ghc-prim-*.conf "${pkgdb}"/ghc-prim-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    n=$((n + 1))
+    line=$(grep '^extra-libraries:' "${f}" || true)
+    echo "${f}: ${line}"
+    if grep -Eqw 'c|m' <<< "${line}"; then
+      if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+        perl -i -pe 's/^(extra-libraries:.*)$/$1\nextra-ghci-libraries: util/' "${f}"
+        echo "ghc-prim: added extra-ghci-libraries: util to ${f}"
+      fi
+    else
+      echo "ghc-prim: no c/m, skipped ${f}"
+    fi
+  done
+  if [[ "${n}" == "0" ]]; then
+    echo "ERROR: no ghc-prim-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+
+  n=0
+  for f in "${pkgdb}"/ghc-bignum-*.conf "${pkgdb}"/ghc-bignum-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    n=$((n + 1))
+    line=$(grep '^extra-libraries:' "${f}" || true)
+    echo "${f}: ${line}"
+    if grep -Eqw 'gmp' <<< "${line}"; then
+      if ! grep -q '^dynamic-library-dirs:' "${f}"; then
+        echo "ERROR: no dynamic-library-dirs in ${f}"
+        exit 1
+      fi
+      if ! grep -q '[$]{pkgroot}/[.][.]/[.][.]/[.][.]/[.][.]/lib' "${f}"; then
+        perl -i -pe 's|^(dynamic-library-dirs:.*)$|$1 \${pkgroot}/../../../../lib|' "${f}"
+      fi
+      if ! grep -q '[$]{pkgroot}/[.][.]/[.][.]/[.][.]/[.][.]/lib' "${f}"; then
+        echo "ERROR: conda lib dir missing in ${f}"
+        exit 1
+      fi
+      echo "ghc-bignum: conda lib dir in dynamic-library-dirs of ${f}"
+    else
+      echo "ghc-bignum: no gmp, skipped ${f}"
+    fi
+  done
+  if [[ "${n}" == "0" ]]; then
+    echo "ERROR: no ghc-bignum-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+}
+
 patch_glibc_2_17_aarch64() {
   local ghc_installdir="${PREFIX}/ghc-bootstrap"
   local privatedir="${ghc_installdir}/lib/private"
@@ -363,6 +416,7 @@ if [[ ! -d bootstrap-ghc ]]; then
     update_settings_linux_aarch64
     add_libtinfo_runpath
     add_unix_ghci_libraries
+    add_prim_bignum_ghci_fixes
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
@@ -403,6 +457,7 @@ if [[ ! -d bootstrap-ghc ]]; then
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
     add_unix_ghci_libraries
+    add_prim_bignum_ghci_fixes
     "${PREFIX}"/ghc-bootstrap/bin/ghc-pkg recache
     printf 'import System.Posix.Signals\nmain = installHandler sigTERM Default Nothing >> putStrLn "Signal test"\n' > signal_test.hs
     "${PREFIX}"/ghc-bootstrap/bin/ghc signal_test.hs 2>/dev/null || exit 1
