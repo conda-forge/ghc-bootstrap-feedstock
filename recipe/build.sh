@@ -215,6 +215,25 @@ check_glibc_2_17() {
   echo "glibc 2.17 compatibility check passed"
 }
 
+# The ghc loader would dlopen the glibc 2.17 sysroot librt/libdl named by unix's
+# extra-libraries; extra-ghci-libraries replaces extra-libraries for the interpreter only.
+add_unix_ghci_libraries() {
+  local pkgdb="${PREFIX}/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/package.conf.d"
+  local f n=0
+  for f in "${pkgdb}"/unix-*.conf "${pkgdb}"/unix-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+      perl -i -pe 's/^(extra-libraries:.*)$/$1\nextra-ghci-libraries: util/' "${f}"
+    fi
+    grep -q '^extra-ghci-libraries: util' "${f}" || { echo "ERROR: no extra-ghci-libraries in ${f}"; exit 1; }
+    n=$((n + 1))
+  done
+  if [[ "${n}" == "0" ]] || ! compgen -G "${pkgdb}/unix-*.conf" > /dev/null; then
+    echo "ERROR: no unix-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+}
+
 unset build_alias
 unset host_alias
 
@@ -339,6 +358,7 @@ if [[ ! -d bootstrap-ghc ]]; then
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
+    add_unix_ghci_libraries
     printf 'import System.Posix.Signals\nmain = installHandler sigTERM Default Nothing >> putStrLn "Signal test"\n' > signal_test.hs
     export LD_LIBRARY_PATH="${BUILD_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
     ghc_test_log="${SRC_DIR}"/_logs/ghc_signal_test.log
@@ -371,6 +391,7 @@ if [[ ! -d bootstrap-ghc ]]; then
 
     # Verify sysroot compatibility
     echo "Verify sysroot compatibility"
+    add_unix_ghci_libraries
     "${PREFIX}"/ghc-bootstrap/bin/ghc-pkg recache
     printf 'import System.Posix.Signals\nmain = installHandler sigTERM Default Nothing >> putStrLn "Signal test"\n' > signal_test.hs
     "${PREFIX}"/ghc-bootstrap/bin/ghc signal_test.hs 2>/dev/null || exit 1
