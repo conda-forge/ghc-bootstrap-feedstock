@@ -19,7 +19,9 @@ cxx_compiler_version:
 gmp:
 - '6'
 libffi:
-- '3.5'
+- '3.7'
+libiconv:
+- '1'
 macos_machine:
 - x86_64-apple-darwin13.4.0
 ncurses:
