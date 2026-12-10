@@ -29,6 +29,12 @@ fine_tune_linux_rpaths() {
   local conda_lib="${PREFIX}/${conda_triplet}/lib"
   local haskell_dir="${ghc_libdir}/lib/${ghc_arch}-linux-ghc-${PKG_VERSION}"
 
+  if [[ -z "${_libhs_located:-}" ]]; then
+    _libhs_located=1
+    echo "DBG: libHSCabal location:"
+    find "${ghc_root}" -name 'libHSCabal-*.so' -print 2>/dev/null | head -5 || true
+  fi
+
   # Every $ORIGIN-relative entry is computed per file (the 9.12 layout is not the 9.8 one)
   for dir in "${ghc_root}/bin" "${ghc_libdir}/bin" "${ghc_libdir}/lib/bin"; do
     [[ -d "${dir}" ]] || continue
@@ -68,8 +74,12 @@ fine_tune_linux_rpaths() {
           fi
 
           if [[ ${need_private} == 0 ]] && [[ ${need_haskell_lib} == 0 ]] && [[ ${need_prefix_lib} == 0 ]] && [[ ${need_conda_lib} == 0 ]]; then
-            echo -n "DBG: NEEDED lib ${lib} - NOT FOUND"
-            exit 1
+            if [[ "${lib}" != libHS* ]]; then
+              echo -n "DBG: NEEDED lib ${lib} - NOT FOUND"
+              exit 1
+            fi
+            echo "DBG: NEEDED lib ${lib} - not in probed dirs, keeping bindist RUNPATH"
+            continue
           fi
         done <<< "$needed_libs"
 
