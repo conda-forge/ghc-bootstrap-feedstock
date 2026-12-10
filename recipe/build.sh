@@ -130,6 +130,12 @@ update_settings() {
 }
 
 fine_tune_linux_rpaths() {
+  local haskell_rel haskell_abs
+  haskell_abs="$(ls -d "${PREFIX}/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/x86_64-linux-ghc-${PKG_VERSION}"* 2>/dev/null | head -1 || true)"
+  [[ -n "${haskell_abs}" ]] || { echo "ERROR: no x86_64-linux-ghc-${PKG_VERSION}* dir in ${PREFIX}/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib"; exit 1; }
+  haskell_rel="${haskell_abs#"${PREFIX}/"}"
+  echo "haskell_dir=${haskell_rel}"
+
   # Fine-tune RPATHs
   for dir in \
     "${PREFIX}"/ghc-bootstrap/bin \
@@ -175,7 +181,7 @@ fine_tune_linux_rpaths() {
           elif select_path="ghc-bootstrap/lib/private" \
             && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
                (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_private=1
-          elif select_path="ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/x86_64-linux-ghc-${PKG_VERSION}" \
+          elif select_path="${haskell_rel}" \
             && [[ -f "${PREFIX}/${select_path}/${lib}" ]]; then
               (cd "${base_dir}" && ls "${rpath_str}/${select_path}/${lib}" | grep -q "${lib}") && need_haskell_lib=1
           elif select_path="lib" \
@@ -196,7 +202,7 @@ fine_tune_linux_rpaths() {
         rpath=""
         [[ $need_conda_lib == 1 ]]         && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/x86_64-conda-linux-gnu/lib"
         [[ $need_private == 1 ]]           && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/ghc-bootstrap/lib/private"
-        [[ $need_haskell_lib == 1 ]]       && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/ghc-bootstrap/lib/ghc-${PKG_VERSION}/lib/x86_64-linux-ghc-${PKG_VERSION}"
+        [[ $need_haskell_lib == 1 ]]       && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/${haskell_rel}"
         [[ $need_prefix_lib == 1 ]]        && rpath="${rpath:+$rpath:}\$ORIGIN/$rpath_str/lib"
 
         current_rpath=$(patchelf --print-rpath "${binary}" 2>/dev/null || echo "")
