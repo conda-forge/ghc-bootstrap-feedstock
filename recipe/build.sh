@@ -24,12 +24,13 @@ test_ghc_flags=""
 fine_tune_linux_rpaths() {
   # Fine-tune RPATHs (mirrors the 9.8.4 recipe, adapted to the lib/ghc-<ver>/lib layout)
   local dir binary base_dir needed_libs lib select_path
-  local need_sysroot_lib64 need_sysroot_usr_lib64 need_conda_lib need_prefix_lib need_haskell_lib need_private
+  local need_conda_lib need_prefix_lib need_haskell_lib need_private
   local rpath current_rpath
-  local sysroot_lib64="${PREFIX}/${conda_triplet}/sysroot/lib64"
-  local sysroot_usr_lib64="${PREFIX}/${conda_triplet}/sysroot/usr/lib64"
   local conda_lib="${PREFIX}/${conda_triplet}/lib"
-  local haskell_dir="${ghc_libdir}/lib/${ghc_arch}-linux-ghc-${PKG_VERSION}"
+  local haskell_dir
+  haskell_dir="$(ls -d "${ghc_libdir}/lib/${ghc_arch}-linux-ghc-${PKG_VERSION}"* 2>/dev/null | head -1 || true)"
+  [[ -n "${haskell_dir}" ]] || { echo "ERROR: no ${ghc_arch}-linux-ghc-${PKG_VERSION}* dir in ${ghc_libdir}/lib"; exit 1; }
+  echo "haskell_dir=${haskell_dir}"
 
   # Every $ORIGIN-relative entry is computed per file (the 9.12 layout is not the 9.8 one)
   for dir in "${ghc_root}/bin" "${ghc_libdir}/bin" "${ghc_libdir}/lib/bin"; do
@@ -43,8 +44,6 @@ fine_tune_linux_rpaths() {
         base_dir="$(dirname "${binary}")"
         needed_libs=$(readelf -d "${binary}" | grep "NEEDED" | grep -o '\[.*\]' | tr -d '[]')
 
-        need_sysroot_lib64=0
-        need_sysroot_usr_lib64=0
         need_conda_lib=0
         need_prefix_lib=0
         need_haskell_lib=0
@@ -52,11 +51,16 @@ fine_tune_linux_rpaths() {
         while IFS= read -r lib; do
           [[ -z "${lib}" ]] && continue
 
-          if [[ -f "${sysroot_lib64}/${lib}" ]]; then
-            need_sysroot_lib64=1
-          elif [[ -f "${sysroot_usr_lib64}/${lib}" ]]; then
-            need_sysroot_usr_lib64=1
-          elif [[ -f "${conda_lib}/${lib}" ]]; then
+          # glibc-family libraries come from the host system at runtime; the
+          # build sysroot (glibc 2.17) must never end up in the runtime rpath
+          case "${lib}" in
+            libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libutil.so.*|\
+            libresolv.so.*|libnsl.so.*|libanl.so.*|libcrypt.so.*|libmvec.so.*|ld-linux*)
+              continue
+              ;;
+          esac
+
+          if [[ -f "${conda_lib}/${lib}" ]]; then
             need_conda_lib=1
           elif [[ -f "${ghc_private}/${lib}" ]]; then
             need_private=1
@@ -66,7 +70,7 @@ fine_tune_linux_rpaths() {
             need_prefix_lib=1
           fi
 
-          if [[ ${need_private} == 0 ]] && [[ ${need_haskell_lib} == 0 ]] && [[ ${need_prefix_lib} == 0 ]] && [[ ${need_conda_lib} == 0 ]] && [[ ${need_sysroot_usr_lib64} == 0 ]] && [[ ${need_sysroot_lib64} == 0 ]]; then
+          if [[ ${need_private} == 0 ]] && [[ ${need_haskell_lib} == 0 ]] && [[ ${need_prefix_lib} == 0 ]] && [[ ${need_conda_lib} == 0 ]]; then
             echo -n "DBG: NEEDED lib ${lib} - NOT FOUND"
             exit 1
           fi
@@ -77,8 +81,6 @@ fine_tune_linux_rpaths() {
         fi
 
         rpath=""
-        [[ $need_sysroot_lib64 == 1 ]]     && rpath="${rpath:+$rpath:}\$ORIGIN/$(realpath -m --relative-to="${base_dir}" "${sysroot_lib64}")"
-        [[ $need_sysroot_usr_lib64 == 1 ]] && rpath="${rpath:+$rpath:}\$ORIGIN/$(realpath -m --relative-to="${base_dir}" "${sysroot_usr_lib64}")"
         [[ $need_conda_lib == 1 ]]         && rpath="${rpath:+$rpath:}\$ORIGIN/$(realpath -m --relative-to="${base_dir}" "${conda_lib}")"
         [[ $need_private == 1 ]]           && rpath="${rpath:+$rpath:}\$ORIGIN/$(realpath -m --relative-to="${base_dir}" "${ghc_private}")"
         [[ $need_haskell_lib == 1 ]]       && rpath="${rpath:+$rpath:}\$ORIGIN/$(realpath -m --relative-to="${base_dir}" "${haskell_dir}")"
@@ -89,15 +91,98 @@ fine_tune_linux_rpaths() {
         # Removing the RPATH damages ghc-pkg and hc-iserv-dyn-ghc
         patchelf --force-rpath --set-rpath "${rpath}${current_rpath:+:$current_rpath}" "${binary}"
 
-        if [[ "${binary}" != *".so"* ]]; then
-          # Anchor interpreter to the versioned loader
-          echo -n ":"
-          patchelf --set-interpreter "${ghc_private}/ld-2.17.so" "${binary}" && echo -n "*"
-        fi
         echo -n "]"
       fi
     done
   done
+}
+
+# linux-64: the centos7 bindist runs against the host glibc, so the package must
+# not need anything newer than glibc 2.17 (the __glibc >= 2.17 contract)
+check_glibc_2_17() {
+  local f glibc_check_failed=0
+  while read -r f; do
+    if file "${f}" | grep -q ELF; then
+      if readelf --dyn-syms -W "${f}" 2>/dev/null | grep -Eq 'GLIBC_2\.(1[89]|2[0-9]|3[0-9])'; then
+        echo "ERROR: ${f} still references glibc newer than 2.17"
+        readelf --dyn-syms -W "${f}" 2>/dev/null | grep -E 'GLIBC_2\.(1[89]|2[0-9]|3[0-9])' || true
+        glibc_check_failed=1
+      fi
+    fi
+  done < <(find "${ghc_root}" -type f)
+  if [[ "${glibc_check_failed}" != "0" ]]; then
+    exit 1
+  fi
+  echo "glibc 2.17 compatibility check passed"
+}
+
+# The ghc loader would dlopen the glibc 2.17 sysroot librt/libdl named by unix's
+# extra-libraries; extra-ghci-libraries replaces extra-libraries for the interpreter only.
+add_unix_ghci_libraries() {
+  local pkgdb="${ghc_libdir}/lib/package.conf.d"
+  local f line n=0
+  for f in "${pkgdb}"/unix-*.conf "${pkgdb}"/unix-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    n=$((n + 1))
+    line=$(grep '^extra-libraries:' "${f}" || true)
+    echo "${f}: ${line}"
+    if grep -Eq '^extra-libraries:.*[[:space:]](rt|dl)([[:space:]]|$)' "${f}"; then
+      if ! grep -Eq '^extra-libraries:.*[[:space:]]util([[:space:]]|$)' "${f}"; then
+        echo "ERROR: ${f} lists rt/dl but not util in extra-libraries; rethink the ghci-libraries fix"
+        exit 1
+      fi
+      if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+        perl -i -pe 's/^(extra-libraries:.*)$/$1\nextra-ghci-libraries: util/' "${f}"
+      fi
+    fi
+  done
+  if ! compgen -G "${pkgdb}/unix-*.conf" > /dev/null; then
+    echo "ERROR: no unix-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+}
+
+# ghc-prim's extra-libraries c/m send the loader to the sysroot libc.so script, extra-ghci-libraries: util keeps it off;
+# ghc-bignum's gmp: the loader only searches the package's own dirs, so add the conda lib dir.
+add_prim_bignum_ghci_fixes() {
+  local pkgdb="${ghc_libdir}/lib/package.conf.d"
+  local f n=0
+  for f in "${pkgdb}"/ghc-prim-*.conf "${pkgdb}"/ghc-prim-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    echo "${f##*/}: $(grep '^extra-libraries:' "${f}" || true)"
+    if grep -E '^extra-libraries:' "${f}" | grep -Eq '[[:space:]:](c|m)([[:space:]]|$)'; then
+      if ! grep -q '^extra-ghci-libraries:' "${f}"; then
+        perl -i -pe 's/^(extra-libraries:.*)$/$1\nextra-ghci-libraries: util/' "${f}"
+      fi
+    else
+      echo "ghc-prim: no c/m, skipped"
+    fi
+    n=$((n + 1))
+  done
+  if [[ "${n}" == "0" ]] || ! compgen -G "${pkgdb}/ghc-prim-*.conf" > /dev/null; then
+    echo "ERROR: no ghc-prim-*.conf found in ${pkgdb}"
+    exit 1
+  fi
+
+  n=0
+  for f in "${pkgdb}"/ghc-bignum-*.conf "${pkgdb}"/ghc-bignum-*.conf.copy; do
+    [[ -f "${f}" ]] || continue
+    echo "${f##*/}: $(grep '^extra-libraries:' "${f}" || true)"
+    if grep -E '^extra-libraries:' "${f}" | grep -Eq '[[:space:]:]gmp([[:space:]]|$)'; then
+      grep -A2 '^dynamic-library-dirs:' "${f}" || { echo "ERROR: no dynamic-library-dirs in ${f}"; exit 1; }
+      if ! grep -q '[$]{pkgroot}/[.][.]/[.][.]/[.][.]/[.][.]/lib' "${f}"; then
+        perl -i -pe 's|^(dynamic-library-dirs:.*)$|$1 \${pkgroot}/../../../../lib|' "${f}"
+      fi
+      grep -q '[$]{pkgroot}/[.][.]/[.][.]/[.][.]/[.][.]/lib' "${f}" || { echo "ERROR: conda lib dir missing in ${f}"; exit 1; }
+    else
+      echo "ghc-bignum: no gmp, skipped"
+    fi
+    n=$((n + 1))
+  done
+  if [[ "${n}" == "0" ]] || ! compgen -G "${pkgdb}/ghc-bignum-*.conf" > /dev/null; then
+    echo "ERROR: no ghc-bignum-*.conf found in ${pkgdb}"
+    exit 1
+  fi
 }
 
 # Install bootstrap GHC - Set conda platform moniker (we only download non-unix in separate directory)
@@ -113,7 +198,6 @@ if [[ ! -d bootstrap-ghc ]]; then
     if [[ "${ghc_arch}" == "x86_64" ]]; then
       perl -i -pe "s|/lib64/libc.so.6|libc.so.6|g" "${sysroot_libc_script}"
       perl -i -pe "s|/usr/lib64/libc_nonshared.a|libc_nonshared.a|g" "${sysroot_libc_script}"
-      perl -i -pe "s|/lib64/ld-linux-x86-64.so.2|ld-2.17.so|g" "${sysroot_libc_script}"
       # This is needed by make install to use ncurses 5
       export LD_PRELOAD="${BUILD_PREFIX}/lib/libtinfo.so"
     else
@@ -145,6 +229,10 @@ if [[ ! -d bootstrap-ghc ]]; then
     # Make the deb10 bindist usable against the glibc 2.17 sysroot
     echo "Patching glibc 2.27/2.28 symbol references"
     ${CC} -shared -fPIC -O2 -Wl,-soname,libghc_glibc_compat.so -o "${ghc_private}"/libghc_glibc_compat.so "${RECIPE_DIR}"/glibc_compat.c
+
+    # Static copy for programs linked by this ghc (full path in the settings file)
+    ${CC} -c -fPIC -O2 -o "${SRC_DIR}"/glibc_compat.o "${RECIPE_DIR}"/glibc_compat.c
+    "${AR:-${HOST}-ar}" rcs "${ghc_private}"/libghc_glibc_compat.a "${SRC_DIR}"/glibc_compat.o
 
     # Static archives: fcntl64 and fcntl share the same ABI on aarch64
     find "${ghc_root}" -type f -name 'libHSbase-*.a' | while read -r f; do
@@ -213,14 +301,10 @@ if [[ ! -d bootstrap-ghc ]]; then
     compiling="--sysroot=${sysroot_rel} -isystem=${sysroot_rel}/usr/include -D_GNU_SOURCE"
 
     clang_linking="--sysroot=${sysroot_rel}"
-    clang_linking="${clang_linking} -Wl,-L${sysroot_rel}/lib64"
-    clang_linking="${clang_linking} -Wl,-L${sysroot_rel}/usr/lib64"
     clang_linking="${clang_linking} -Wl,-L${settings_topdir}/x86_64-conda-linux-gnu/lib"
     clang_linking="${clang_linking} -Wl,-L${settings_topdir}/lib"
 
     ld_linking="--sysroot=${sysroot_rel}"
-    ld_linking="${ld_linking} -L${sysroot_rel}/lib64"
-    ld_linking="${ld_linking} -L${sysroot_rel}/usr/lib64"
     ld_linking="${ld_linking} -L${settings_topdir}/x86_64-conda-linux-gnu/lib"
     ld_linking="${ld_linking} -L${settings_topdir}/lib"
 
@@ -235,8 +319,11 @@ if [[ ! -d bootstrap-ghc ]]; then
     # Private dir and sysroot paths: comma form only, nothing goes in "ld flags"
     perl -i -pe "s#(C compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_topdir}/${conda_triplet}/sysroot/usr/include\"#g" "${settings_file}"
     perl -i -pe "s#(C\+\+ compiler flags\", \")([^\"]*)\"#\1\2 -I${settings_topdir}/${conda_triplet}/sysroot/usr/include\"#g" "${settings_file}"
-    perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-rpath-link,${settings_topdir}/lib -Wl,-L${settings_private} -Wl,-rpath,${settings_private} -Wl,-rpath-link,${settings_private} -L${settings_private} -lghc_glibc_compat\"#g" "${settings_file}"
-    perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-L${settings_topdir}/${conda_triplet}/sysroot/lib64 -Wl,-L${settings_topdir}/${conda_triplet}/sysroot/usr/lib64 -Wl,-L${settings_topdir}/${conda_triplet}/sysroot/lib -Wl,-L${settings_topdir}/${conda_triplet}/sysroot/usr/lib\"#g" "${settings_file}"
+    # User programs get the glibc shim as a STATIC archive by full path (no DT_NEEDED,
+    # no rpath into the private dir); --whole-archive as the flags precede the objects.
+    # rpath-link (link-time only) lets ld resolve libghc_glibc_compat.so for ghc's own libs.
+    # No sysroot lib dirs as -L: ghc's in-process linker would dlopen the 2.17 sysroot libs.
+    perl -i -pe "s#(C compiler link flags\", \")([^\"]*)\"#\1\2 -Wl,-rpath-link,${settings_topdir}/lib -Wl,-rpath-link,${settings_private} -Wl,--whole-archive,${settings_private}/libghc_glibc_compat.a,--no-whole-archive\"#g" "${settings_file}"
   fi
 
   if [[ "${target_platform}" == "osx-"* ]]; then
@@ -264,9 +351,6 @@ if [[ ! -d bootstrap-ghc ]]; then
       cp -L "${src}" "${ghc_private}/lib${n}.so.5"
     done
 
-    # Loader 2.17 matching the sysroot libc (ghc-pkg breaks with any other loader)
-    cp -L "${BUILD_PREFIX}/${conda_triplet}"/sysroot/lib64/ld-2.17.so "${ghc_private}/ld-2.17.so"
-
     # Mock PREFIX-installed sysroot for fine-tuning of RPATHs
     mkdir -p "${PREFIX}/${conda_triplet}"/{sysroot,lib}
     cp -r "${BUILD_PREFIX}/${conda_triplet}"/sysroot "${PREFIX}/${conda_triplet}"
@@ -281,7 +365,10 @@ if [[ ! -d bootstrap-ghc ]]; then
 
     fine_tune_linux_rpaths
     echo " done"
+    check_glibc_2_17
 
+    add_unix_ghci_libraries
+    add_prim_bignum_ghci_fixes
     "${ghc_root}"/bin/ghc-pkg recache
   fi
 
@@ -305,6 +392,9 @@ if [[ ! -d bootstrap-ghc ]]; then
     # Help the build-time verification find libgmp
     export LD_LIBRARY_PATH="${BUILD_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
     test_ghc_flags="-L${BUILD_PREFIX}/lib"
+
+    add_unix_ghci_libraries
+    add_prim_bignum_ghci_fixes
   fi
 
   # Verify sysroot compatibility
