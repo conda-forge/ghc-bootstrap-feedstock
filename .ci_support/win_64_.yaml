@@ -5,7 +5,7 @@ channel_targets:
 gmp:
 - '6'
 libffi:
-- '3.5'
+- '3.7'
 libiconv:
 - '1'
 m2w64_c_compiler:

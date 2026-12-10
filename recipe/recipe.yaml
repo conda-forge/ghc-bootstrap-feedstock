@@ -29,7 +29,7 @@ source:
       target_directory: bootstrap-ghc
 
 build:
-  number: 4
+  number: 5
   dynamic_linking:
     binary_relocation:
       - ghc-bootstrap/lib/${{ version }}/bin/*
@@ -68,7 +68,7 @@ requirements:
         - coreutils
         - file
         - make
-        - pkg-config
+        - pkgconf
       else:
         - binutils
         - m2-bash
@@ -115,11 +115,11 @@ tests:
             - ghc-bootstrap/lib/private/libncurses.so.5
             - ghc-bootstrap/lib/private/libtinfo.so.5
             - ghc-bootstrap/lib/private/libtinfow.so.5
-            - ghc-bootstrap/lib/private/ld-2.17.so
 
         - if: linux and aarch64
           then:
             - ghc-bootstrap/lib/private/libghc_glibc_compat.so
+            - ghc-bootstrap/lib/private/libghc_glibc_compat.a
 
         - if: unix
           then:
@@ -164,6 +164,55 @@ tests:
           then: binutils
 
   - script:
+      interpreter: bash
+      content: |
+        # activate.d script must work with CONDA_PREFIX unset (win-64 build_env)
+        set -e
+        unset CONDA_PREFIX
+        _prefix="${PREFIX}"
+        if command -v cygpath > /dev/null 2>&1; then _prefix="$(cygpath -u "${PREFIX}")"; fi
+        # env activation may already have created the cache; start clean
+        find "${_prefix}/ghc-bootstrap" -name package.cache -delete
+        bash -c 'source "$1"' _ "${_prefix}/etc/conda/activate.d/ghc-bootstrap_activate.sh"
+        # ghc-pkg recache must have actually run
+        test -n "$(find "${_prefix}/ghc-bootstrap" -name package.cache -print -quit)"
+    requirements:
+      run:
+        - if: win
+          then:
+            - m2-bash
+            - m2-coreutils
+            - m2-findutils
+
+  - script:
+      interpreter: bash
+      content: |
+        # linux-64 ghc must run against the host glibc, not the build sysroot
+        # (GLIBC_ABI_DT_RELR failure): no sysroot rpath, no ld-2.17 interpreter
+        set -eu
+        [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] || exit 0
+        status=0
+        while IFS= read -r f; do
+          rpath="$(patchelf --print-rpath "${f}" 2>/dev/null)" || continue
+          interp="$(patchelf --print-interpreter "${f}" 2>/dev/null || true)"
+          if [[ "${rpath}" == *sysroot* ]] || [[ "${interp}" == *ld-2.17* ]]; then
+            echo "ERROR: ${f}: rpath='${rpath}' interpreter='${interp}'"
+            status=1
+          fi
+        done < <(find "${PREFIX}"/ghc-bootstrap/bin "${PREFIX}"/ghc-bootstrap/lib/ghc-*/bin \
+                      "${PREFIX}"/ghc-bootstrap/lib/ghc-*/lib -type f \( -perm -u+x -o -name '*.so' -o -name '*.so.*' \))
+        exit "${status}"
+    requirements:
+      run:
+        - if: linux and x86_64
+          then: patchelf
+        - if: win
+          then:
+            - m2-bash
+            - m2-coreutils
+            - m2-findutils
+
+  - script:
       - if: unix
         then: |
           ${PREFIX}/ghc-bootstrap/bin/ghc testing/hello.hs -o hello && ./hello
@@ -185,6 +234,57 @@ tests:
             - ${{ compiler('c') }}
             - ${{ stdlib('c') }}
         - if: not unix
+          then: binutils
+
+  # Template Haskell runs ghc's in-process linker: it must not dlopen sysroot libs
+  - script:
+      - if: unix
+        then: |
+          set -eu
+          ${PREFIX}/ghc-bootstrap/bin/ghc -itesting/th -outputdir th_build testing/th/Main.hs -o th_test
+          out="$(./th_test)"
+          printf '%s\n' "${out}"
+          [ "${out}" = "$(printf 'th-ok\n42')" ]
+          # User programs must not depend on the glibc shim (static archive only)
+          if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
+            if readelf -d th_test | grep -E 'NEEDED|RPATH|RUNPATH' | grep -q ghc_glibc_compat; then
+              echo "ERROR: th_test references libghc_glibc_compat"
+              readelf -d th_test
+              exit 1
+            fi
+            if readelf -d th_test | grep -E 'RPATH|RUNPATH' | grep -q private; then
+              echo "ERROR: th_test has an rpath into the private dir"
+              exit 1
+            fi
+          fi
+          # The interpreter must load unix via extra-ghci-libraries, not sysroot librt/libdl
+          if [ "$(uname -s)" = "Linux" ]; then
+            unix_libs=" $(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-libraries --simple-output) "
+            case "${unix_libs}" in
+              *" rt "*|*" dl "*)
+                [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-ghci-libraries --simple-output)" = "util" ] || exit 1
+                ;;
+            esac
+            if ${PREFIX}/ghc-bootstrap/bin/ghc-pkg field ghc-prim extra-libraries --simple-output | grep -Eq '(^|[[:space:]])(c|m)([[:space:]]|$)'; then
+              [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field ghc-prim extra-ghci-libraries --simple-output)" = "util" ] || exit 1
+            fi
+            ${PREFIX}/ghc-bootstrap/bin/ghc -package unix -dynamic-too -Werror=missed-extra-shared-lib -outputdir th_unix_build testing/th/UnixTH.hs -o th_unix_test || exit 1
+            ./th_unix_test || exit 1
+          fi
+        else: echo "Template Haskell test skipped on Windows"
+    files:
+      recipe:
+        - testing/
+    requirements:
+      run:
+        - if: win
+          then:
+            - ${{ compiler('m2w64_c') }}
+            - ${{ stdlib('m2w64_c') }}
+          else:
+            - ${{ compiler('c') }}
+            - ${{ stdlib('c') }}
+        - if: linux and aarch64
           then: binutils
 
 about:
