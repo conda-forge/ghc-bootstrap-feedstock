@@ -242,7 +242,9 @@ tests:
       - if: unix
         then: |
           set -eu
-          ${PREFIX}/ghc-bootstrap/bin/ghc -itesting/th -outputdir th_build testing/th/Main.hs -o th_test
+          ${PREFIX}/ghc-bootstrap/bin/ghc -itesting/th -outputdir th_build testing/th/Main.hs -o th_test 2> th_stderr.log || { cat th_stderr.log; exit 1; }
+          cat th_stderr.log
+          if grep -Eq 'missed-extra-shared-lib|cannot open shared object' th_stderr.log; then echo "loader could not open an extra library"; exit 1; fi
           out="$(./th_test)"
           printf '%s\n' "${out}"
           [ "${out}" = "$(printf 'th-ok\n42')" ]
@@ -263,10 +265,9 @@ tests:
             if ${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-libraries --simple-output | grep -Eqw 'rt|dl'; then
               [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field unix extra-ghci-libraries --simple-output)" = "util" ] || exit 1
             fi
-            if ${PREFIX}/ghc-bootstrap/bin/ghc-pkg field ghc-prim extra-libraries --simple-output | grep -Eq '(^|[[:space:]])(c|m)([[:space:]]|$)'; then
-              [ "$(${PREFIX}/ghc-bootstrap/bin/ghc-pkg field ghc-prim extra-ghci-libraries --simple-output)" = "util" ] || exit 1
-            fi
-            ${PREFIX}/ghc-bootstrap/bin/ghc -package unix -dynamic-too -Werror=missed-extra-shared-lib -outputdir th_unix_build testing/th/UnixTH.hs -o th_unix_test || exit 1
+            ${PREFIX}/ghc-bootstrap/bin/ghc -package unix -dynamic-too -Werror=missed-extra-shared-lib -outputdir th_unix_build testing/th/UnixTH.hs -o th_unix_test 2> th_unix_stderr.log || { cat th_unix_stderr.log; exit 1; }
+            cat th_unix_stderr.log
+            if grep -Eq 'missed-extra-shared-lib|cannot open shared object' th_unix_stderr.log; then echo "loader could not open an extra library"; exit 1; fi
             ./th_unix_test || exit 1
           fi
         else: echo "Template Haskell test skipped on Windows"
